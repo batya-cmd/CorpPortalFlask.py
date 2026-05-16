@@ -1,0 +1,384 @@
+from flask import Flask, request, redirect, session, url_for
+import sqlite3
+import os
+
+app = Flask(__name__)
+app.secret_key = "super_secret_key"
+
+DB = "portal.db"
+
+# ---------- ИНИЦИАЛИЗАЦИЯ БАЗЫ ----------
+def init_db():
+    conn = sqlite3.connect(DB)
+    c = conn.cursor()
+    # Таблица пользователей
+    c.execute("""CREATE TABLE IF NOT EXISTS users (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        username TEXT UNIQUE,
+        password TEXT,
+        fullname TEXT,
+        position TEXT
+    )""")
+    # Таблица новостей
+    c.execute("""CREATE TABLE IF NOT EXISTS news (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        title TEXT,
+        text TEXT
+    )""")
+    
+    # Добавляем стандартных пользователей, если таблица пуста
+    c.execute("SELECT COUNT(*) FROM users")
+    if c.fetchone() == 0:
+        c.executemany("INSERT INTO users (username, password, fullname, position) VALUES (?, ?, ?, ?)", [
+            ("admin", "1234", "Администратор Системы", "IT директор"),
+            ("ivan", "ivan", "Иван Иванов", "Менеджер продаж"),
+            ("elena", "elena", "Елена Петрова", "HR специалист")
+        ])
+        
+    # Добавляем стандартные новости, если таблица пуста
+    c.execute("SELECT COUNT(*) FROM news")
+    if c.fetchone() == 0:
+        c.executemany("INSERT INTO news (title, text) VALUES (?, ?)", [
+            ("Открытие филиала", "Открыт новый офис в Новосибирске."),
+            ("Корпоратив", "В пятницу в 18:00 корпоратив."),
+            ("Обновления", "Плановое обновление безопасности в выходные.")
+        ])
+    conn.commit()
+    conn.close()
+
+# ---------- ФУНКЦИЯ РЕНДЕРИНГА СТРАНИЦЫ ----------
+def render_layout(title, content_html):
+    nav_html = ""
+    if session.get('user'):
+        admin_link = ""
+        if session.get('user') == 'admin':
+            admin_link = f'<li><a class="nav-link style-admin" href="{ url_for("admin_panel") }">★ Админка</a></li>'
+            
+        nav_html = f"""
+        <ul class="navbar-nav">
+            <li><a class="nav-link" href="{ url_for('home') }">Новости</a></li>
+            <li><a class="nav-link" href="{ url_for('employees') }">Сотрудники</a></li>
+            <li><a class="nav-link" href="{ url_for('profile') }">Профиль</a></li>
+            {admin_link}
+            <li><a class="nav-link" href="{ url_for('logout') }">Выход</a></li>
+        </ul>
+        """
+        
+    return f"""
+    <!DOCTYPE html>
+    <html lang="ru">
+    <head>
+    <meta charset="UTF-8">
+    <title>{title}</title>
+    <style>
+      * {{ box-sizing: border-box; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; margin: 0; padding: 0; }}
+      body {{ background: #f4f6f9; color: #333; line-height: 1.6; }}
+      .navbar {{ background: #212529; padding: 15px 20px; display: flex; justify-content: space-between; align-items: center; }}
+      .navbar-brand {{ color: #fff; font-size: 20px; font-weight: bold; text-decoration: none; }}
+      .navbar-nav {{ list-style: none; display: flex; gap: 20px; align-items: center; }}
+      .nav-link {{ color: rgba(255,255,255,0.75); text-decoration: none; font-size: 15px; transition: 0.2s; }}
+      .nav-link:hover {{ color: #fff; }}
+      .style-admin {{ color: #ffc107 !important; font-weight: bold; }}
+      .container {{ max-width: 800px; margin: 40px auto; padding: 0 20px; }}
+      .card {{ background: #fff; border-radius: 8px; padding: 25px; margin-bottom: 20px; box-shadow: 0 4px 6px rgba(0,0,0,0.05); }}
+      .shadow {{ box-shadow: 0 10px 25px rgba(0,0,0,0.1); }}
+      h3 {{ margin-bottom: 20px; color: #222; border-bottom: 2px solid #eee; padding-bottom: 10px; }}
+      h4 {{ margin-top: 30px; margin-bottom: 15px; color: #333; border-bottom: 1px solid #ddd; padding-bottom: 5px; }}
+      h5 {{ font-size: 18px; margin-bottom: 8px; color: #007bff; }}
+      .form-control {{ width: 100%; padding: 10px; margin: 8px 0 15px 0; border: 1px solid #ccc; border-radius: 4px; font-size: 15px; }}
+      .btn-primary {{ background: #007bff; color: white; border: none; padding: 12px; width: 100%; border-radius: 4px; font-size: 16px; cursor: pointer; font-weight: bold; display: block; text-align: center; text-decoration: none; }}
+      .btn-primary:hover {{ background: #0056b3; }}
+      .btn-danger {{ background: #dc3545; color: white; border: none; padding: 6px 12px; border-radius: 4px; cursor: pointer; text-decoration: none; font-size: 13px; }}
+      .btn-danger:hover {{ background: #bd2130; }}
+      .alert-success {{ background: #d4edda; color: #155724; padding: 12px; border-radius: 4px; margin-bottom: 20px; border: 1px solid #c3e6cb; }}
+      .alert-danger {{ background: #f8d7da; color: #721c24; padding: 12px; border-radius: 4px; margin-bottom: 20px; border: 1px solid #f5c6cb; }}
+      .list-group {{ list-style: none; border: 1px solid #e0e0e0; border-radius: 6px; background: #fff; margin-bottom: 20px; }}
+      .list-group-item {{ padding: 15px 20px; border-bottom: 1px solid #e0e0e0; display: flex; justify-content: space-between; align-items: center; }}
+      .list-group-item:last-child {{ border-bottom: none; }}
+      .link-footer {{ text-align: center; margin-top: 15px; display: block; color: #007bff; text-decoration: none; }}
+    </style>
+    </head>
+    <body>
+    <nav class="navbar">
+      <a class="navbar-brand" href="{ url_for('home') }">CorpPortal</a>
+      {nav_html}
+    </nav>
+    <div class="container">
+    {content_html}
+    </div>
+    </body>
+    </html>
+    """
+
+# ---------- МАРШРУТЫ ----------
+@app.route("/")
+def index():
+    if session.get("user"):
+        return redirect(url_for("home"))
+    return redirect(url_for("login"))
+
+@app.route("/login", methods=["GET", "POST"])
+def login():
+    error = None
+    if request.method == "POST":
+        u = request.form["username"].strip()
+        p = request.form["password"].strip()
+
+        conn = sqlite3.connect(DB)
+        c = conn.cursor()
+        c.execute("SELECT fullname FROM users WHERE username=? AND password=?", (u, p))
+        row = c.fetchone()
+        conn.close()
+
+        if row:
+            session["user"] = u
+            return redirect(url_for("home"))
+        else:
+            error = "Неверный логин или пароль"
+
+    error_html = f'<div class="alert alert-danger">{error}</div>' if error else ''
+    
+    content = f"""
+    <div class="card shadow">
+        <h3>Вход в систему</h3>
+        {error_html}
+        <form method="post">
+            <label>Логин</label>
+            <input type="text" name="username" class="form-control" required>
+            <label>Пароль</label>
+            <input type="password" name="password" class="form-control" required>
+            <button type="submit" class="btn-primary">Войти</button>
+        </form>
+        <a href="{ url_for('register') }" class="link-footer">Нет аккаунта? Зарегистрироваться</a>
+    </div>
+    """
+    return render_layout("Вход", content)
+
+@app.route("/register", methods=["GET", "POST"])
+def register():
+    error = None
+    if request.method == "POST":
+        u = request.form["username"].strip()
+        p = request.form["password"].strip()
+        f = request.form["fullname"].strip()
+        pos = request.form["position"].strip()
+
+        if not u or not p or not f:
+            error = "Заполните обязательные поля"
+        else:
+            try:
+                conn = sqlite3.connect(DB)
+                c = conn.cursor()
+                c.execute("INSERT INTO users (username, password, fullname, position) VALUES (?, ?, ?, ?)", (u, p, f, pos))
+                conn.commit()
+                conn.close()
+                return redirect(url_for('login'))
+            except sqlite3.IntegrityError:
+                error = "Пользователь с таким логином уже существует"
+
+    error_html = f'<div class="alert alert-danger">{error}</div>' if error else ''
+
+    content = f"""
+    <div class="card shadow">
+        <h3>Регистрация сотрудника</h3>
+        {error_html}
+        <form method="post">
+            <label>Логин (английскими буквами) *</label>
+            <input type="text" name="username" class="form-control" required>
+            
+            <label>Пароль *</label>
+            <input type="password" name="password" class="form-control" required>
+            
+            <label>ФИО сотрудника *</label>
+            <input type="text" name="fullname" class="form-control" required>
+            
+            <label>Должность</label>
+            <input type="text" name="position" class="form-control">
+            
+            <button type="submit" class="btn-primary">Создать аккаунт</button>
+        </form>
+        <a href="{ url_for('login') }" class="link-footer">Уже есть аккаунт? Войти</a>
+    </div>
+    """
+    return render_layout("Регистрация", content)
+
+@app.route("/home")
+def home():
+    if not session.get("user"): return redirect(url_for("login"))
+        
+    conn = sqlite3.connect(DB)
+    c = conn.cursor()
+    c.execute("SELECT title, text FROM news ORDER BY id DESC")
+    news = c.fetchall()
+    conn.close()
+    
+    news_cards = ""
+    for title, text in news:
+        news_cards += f'<div class="card"><h5>{title}</h5><p>{text}</p></div>'
+        
+    content = f"""
+    <h3>Новости компании</h3>
+    {news_cards if news else "<p>Новостей пока нет.</p>"}
+    """
+    return render_layout("Новости", content)
+
+@app.route("/employees")
+def employees():
+    if not session.get("user"): return redirect(url_for("login"))
+        
+    conn = sqlite3.connect(DB)
+    c = conn.cursor()
+    c.execute("SELECT fullname, position FROM users")
+    data = c.fetchall()
+    conn.close()
+
+    list_items = ""
+    for name, pos in data:
+        list_items += f'<li class="list-group-item"><span><b>{name}</b> — {pos}</span></li>'
+
+    content = f"""
+    <h3>Сотрудники</h3>
+    <ul class="list-group">
+        {list_items}
+    </ul>
+    """
+    return render_layout("Сотрудники", content)
+
+@app.route("/profile", methods=["GET", "POST"])
+def profile():
+    if not session.get("user"): return redirect(url_for("login"))
+    
+    success_msg = ""
+    conn = sqlite3.connect(DB)
+    c = conn.cursor()
+    
+    if request.method == "POST":
+        new_name = request.form["fullname"].strip()
+        new_pos = request.form["position"].strip()
+        c.execute("UPDATE users SET fullname=?, position=? WHERE username=?", (new_name, new_pos, session["user"]))
+        conn.commit()
+        success_msg = '<div class="alert alert-success">Профиль успешно обновлен!</div>'
+
+    c.execute("SELECT fullname, position FROM users WHERE username=?", (session["user"],))
+    user = c.fetchone()
+    conn.close()
+
+    content = f"""
+    <div class="card shadow">
+        <h3>Мой Профиль</h3>
+        {success_msg}
+        <form method="post">
+            <label>Логин (нельзя изменить)</label>
+            <input type="text" class="form-control" value="{session['user']}" disabled>
+            
+            <label>Ваше ФИО</label>
+            <input type="text" name="fullname" class="form-control" value="{user[0]}" required>
+            
+            <label>Должность</label>
+            <input type="text" name="position" class="form-control" value="{user[1]}">
+            
+            <button type="submit" class="btn-primary">Сохранить изменения</button>
+        </form>
+    </div>
+    """
+    return render_layout("Профиль", content)
+
+# ---------- АДМИН-ПАНЕЛЬ ----------
+@app.route("/admin", methods=["GET", "POST"])
+def admin_panel():
+    if not session.get("user") or session.get("user") != "admin":
+        return "Доступ запрещен! Вы не администратор.", 403
+        
+    conn = sqlite3.connect(DB)
+    c = conn.cursor()
+    
+    # 1. Добавление новой новости
+    if request.method == "POST" and "add_news" in request.form:
+        ntitle = request.form["title"].strip()
+        ntext = request.form["text"].strip()
+        if ntitle and ntext:
+            c.execute("INSERT INTO news (title, text) VALUES (?, ?)", (ntitle, ntext))
+            conn.commit()
+            
+    # 2. Удаление сотрудника (кроме самого admin)
+    if request.method == "POST" and "delete_user_id" in request.form:
+        uid = request.form["delete_user_id"]
+        c.execute("DELETE FROM users WHERE id=? AND username != 'admin'", (uid,))
+        conn.commit()
+
+    # 3. НАВОДКА: Удаление новости по ID
+    if request.method == "POST" and "delete_news_id" in request.form:
+        nid = request.form["delete_news_id"]
+        c.execute("DELETE FROM news WHERE id=?", (nid,))
+        conn.commit()
+
+    # Получаем актуальные списки пользователей и новостей
+    c.execute("SELECT id, username, fullname, position FROM users WHERE username != 'admin'")
+    users = c.fetchall()
+    
+    c.execute("SELECT id, title FROM news ORDER BY id DESC")
+    news_list_db = c.fetchall()
+    
+    conn.close()
+
+    # Рендеринг списка пользователей
+    users_list = ""
+    for uid, uname, name, pos in users:
+        users_list += f"""
+        <li class="list-group-item">
+            <span><b>{name}</b> ({uname}) — {pos}</span>
+            <form method="post" style="margin:0;">
+                <input type="hidden" name="delete_user_id" value="{uid}">
+                <button type="submit" class="btn-danger">Удалить</button>
+            </form>
+        </li>
+        """
+
+    # Рендеринг списка новостей с кнопками удаления
+    news_management_list = ""
+    for nid, title in news_list_db:
+        news_management_list += f"""
+        <li class="list-group-item">
+            <span>{title}</span>
+            <form method="post" style="margin:0;">
+                <input type="hidden" name="delete_news_id" value="{nid}">
+                <button type="submit" class="btn-danger">Удалить</button>
+            </form>
+        </li>
+        """
+
+    content = f"""
+    <div class="card shadow" style="border-top: 4px solid #ffc107;">
+        <h3>Панель администратора</h3>
+        
+        <h4>📢 Опубликовать корпоративную новость</h4>
+        <form method="post" class="mb-4">
+            <input type="hidden" name="add_news" value="1">
+            <label>Заголовок новости</label>
+            <input type="text" name="title" class="form-control" required>
+            <label>Текст сообщения</label>
+            <textarea name="text" class="form-control" rows="3" required style="width:100%; border-radius:4px; border:1px solid #ccc; padding:10px; margin-bottom:15px; font-size:15px;"></textarea>
+            <button type="submit" class="btn-primary" style="background:#28a745;">Опубликовать новость</button>
+        </form>
+        
+        <h4>🗑️ Управление публикациями (Новости)</h4>
+        <ul class="list-group">
+            {news_management_list if news_list_db else '<li class="list-group-item">Публикаций в базе нет.</li>'}
+        </ul>
+        
+        <h4>👥 Управление учетными записями сотрудников</h4>
+        <ul class="list-group">
+            {users_list if users else '<li class="list-group-item">Других сотрудников в базе нет.</li>'}
+        </ul>
+    </div>
+    """
+    return render_layout("Админ-панель", content)
+
+@app.route("/logout")
+def logout():
+    session.clear()
+    return redirect(url_for("login"))
+
+if __name__ == "__main__":
+    init_db()
+    app.run(debug=True)
